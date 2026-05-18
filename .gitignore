@@ -28,3 +28,10 @@ progress.md
 findings.md
 AGENTS.md
 docs/
+.pytest_tmp/
+*.log
+*.bak
+*.tmp
+*.swp
+.DS_Store
+Thumbs.db
