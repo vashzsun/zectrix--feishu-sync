@@ -75,7 +75,9 @@ class SyncUiBridge(QObject):
         self._refresh_sync_task_list = refresh_sync_task_list
 
     def _restore_status(self):
-        if not self._scheduler.is_running:
+        if self._scheduler.is_oauth_blocked:
+            self._window.set_sync_status(False, "飞书授权失效")
+        elif not self._scheduler.is_running:
             self._window.set_sync_status(False, "已停止")
         elif self._scheduler.is_paused:
             self._window.set_sync_status(True, "已暂停")
@@ -107,6 +109,11 @@ class SyncUiBridge(QObject):
     def on_sync_error(self, error_msg: str):
         self._set_sync_busy(False)
         self._restore_status()
+        if self._scheduler.is_oauth_blocked:
+            self._window.feishu_tab.set_auth_invalid("飞书授权已失效，自动同步已停止，请点击“重新授权”恢复同步")
+            if self._window.isVisible():
+                QMessageBox.critical(self._window, "飞书授权失效", error_msg)
+            return
         QMessageBox.critical(self._window, "同步失败", error_msg)
 
 
@@ -136,6 +143,7 @@ def confirm_and_start_sync(parent, scheduler):
 def main():
     setup_logger()
     logger = get_logger()
+    oauth_block_message = "飞书授权已失效，自动同步已停止，请先重新授权"
 
     def _log_saved_secret_state():
         try:
@@ -197,6 +205,15 @@ def main():
 
     startup_sync_state = {"enabled": True, "pending": True}
     startup_window_state = {"minimized": False}
+
+    def _apply_oauth_block(message: str, notify: bool):
+        scheduler.block_oauth(oauth_block_message)
+        window.feishu_tab.set_auth_invalid("飞书授权已失效，自动同步已停止，请点击“重新授权”恢复同步")
+        tray.set_oauth_blocked(message, notify=notify)
+
+    def _clear_oauth_block():
+        scheduler.clear_oauth_block()
+        tray.clear_oauth_block()
 
     def _load_saved_config():
         _log_saved_secret_state()
@@ -303,7 +320,7 @@ def main():
                 logger.info("飞书连接成功（未授权），请在飞书配置页面完成授权登录")
         else:
             if code == -2:
-                window.feishu_tab.set_auth_invalid(msg)
+                _apply_oauth_block(oauth_block_message, notify=not window.isVisible())
                 logger.warning(f"飞书授权失效: [{code}] {msg}")
             else:
                 window.feishu_tab.set_error(code, msg)
@@ -317,6 +334,7 @@ def main():
     def _on_cache_refresh_result(ok: bool, code: int, msg: str):
         window.feishu_tab.set_oauth_busy(False)
         if ok:
+            _clear_oauth_block()
             window.feishu_tab.set_oauth_authenticated()
             window.feishu_tab.hide_auth_banner()
             _refresh_feishu_lists()
@@ -329,7 +347,7 @@ def main():
             return
 
         if code == -2:
-            window.feishu_tab.set_auth_invalid(msg)
+            _apply_oauth_block(oauth_block_message, notify=not window.isVisible())
             logger.warning(f"飞书授权失效: [{code}] {msg}")
             return
 
@@ -403,6 +421,7 @@ def main():
     scheduler.sync_started.connect(sync_ui_bridge.on_sync_started)
     scheduler.sync_completed.connect(sync_ui_bridge.on_sync_completed)
     scheduler.sync_error.connect(sync_ui_bridge.on_sync_error)
+    scheduler.status_changed.connect(lambda running, detail: tray.set_oauth_blocked(oauth_block_message, notify=False) if detail == "飞书授权失效" else tray.set_paused(detail == "已暂停") if running and detail == "已暂停" else tray.set_running())
 
     tray.show_window.connect(window.show)
     tray.show_window.connect(lambda: window.activateWindow())

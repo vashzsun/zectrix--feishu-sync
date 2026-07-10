@@ -139,6 +139,11 @@ class SyncEngine:
                 store.upsert(item)
             active_ids_for_orphan = active_task_ids if active_task_ids else ["__none__"]
             store.mark_orphaned(active_ids_for_orphan, "task", app_id)
+        except FeishuError as e:
+            if self._feishu.is_auth_invalid_error(e.code):
+                self._logger.exception("Phase 1: Feishu auth invalid while fetching tasks")
+                raise
+            self._logger.exception("Phase 1: Failed to fetch tasks from Feishu")
         except Exception:
             self._logger.exception("Phase 1: Failed to fetch tasks from Feishu")
 
@@ -169,6 +174,11 @@ class SyncEngine:
                 store.upsert(item)
             active_ids_for_orphan = active_event_ids if active_event_ids else ["__none__"]
             store.mark_orphaned(active_ids_for_orphan, "calendar_event", app_id)
+        except FeishuError as e:
+            if self._feishu.is_auth_invalid_error(e.code):
+                self._logger.exception("Phase 1: Feishu auth invalid while fetching calendar events")
+                raise
+            self._logger.exception("Phase 1: Failed to fetch calendar events from Feishu")
         except Exception:
             self._logger.exception("Phase 1: Failed to fetch calendar events from Feishu")
 

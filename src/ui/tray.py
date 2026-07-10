@@ -23,6 +23,9 @@ class TrayManager(QSystemTrayIcon):
         super().__init__(parent)
         self._running = True
         self._paused = False
+        self._oauth_blocked = False
+        self._oauth_block_message = ""
+        self._oauth_notified = False
         self.setIcon(QIcon(str(_app_icon_path())))
         self.setToolTip("极趣同步 · 运行中")
         self._setup_menu()
@@ -61,19 +64,34 @@ class TrayManager(QSystemTrayIcon):
 
     def _on_pause_toggle(self, checked: bool):
         self._paused = checked
-        if checked:
-            self._pause_action.setText("恢复同步")
-            self.setToolTip("极趣同步 · 已暂停")
-        else:
-            self._pause_action.setText("暂停同步")
-            self.setToolTip("极趣同步 · 运行中")
+        self._pause_action.setText("恢复同步" if checked else "暂停同步")
+        if not self._oauth_blocked:
+            self.setToolTip("极趣同步 · 已暂停" if checked else "极趣同步 · 运行中")
         self.pause_toggled.emit(checked)
 
     def set_paused(self, paused: bool):
         self._paused = paused
         self._pause_action.setChecked(paused)
         self._pause_action.setText("恢复同步" if paused else "暂停同步")
-        self.setToolTip("极趣同步 · 已暂停" if paused else "极趣同步 · 运行中")
+        if not self._oauth_blocked:
+            self.setToolTip("极趣同步 · 已暂停" if paused else "极趣同步 · 运行中")
+
+    def set_running(self):
+        self._oauth_blocked = False
+        self._oauth_block_message = ""
+        self._oauth_notified = False
+        self.setToolTip("极趣同步 · 已暂停" if self._paused else "极趣同步 · 运行中")
+
+    def set_oauth_blocked(self, message: str, notify: bool = False):
+        self._oauth_blocked = True
+        self._oauth_block_message = message
+        self.setToolTip("极趣同步 · 飞书授权失效")
+        if notify and not self._oauth_notified:
+            self.notify("极趣同步", message)
+            self._oauth_notified = True
+
+    def clear_oauth_block(self):
+        self.set_running()
 
     def notify(self, title: str, message: str):
         self.showMessage(title, message, QSystemTrayIcon.MessageIcon.Information, 3000)

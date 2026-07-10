@@ -16,6 +16,7 @@ class TestFeishuClient:
         self.client._config.get.side_effect = lambda k: {
             "feishu_app_id": "cli_test_123",
             "feishu_app_secret": "test_secret_456",
+            "feishu_user_access_token": "user_token_123",
         }.get(k)
         self.client._config.consume_invalid_key = MagicMock(return_value=False)
         yield
@@ -79,6 +80,11 @@ class TestFeishuClient:
             assert "auth failed" in msg
 
     def test_check_connection_succeeds_without_user_token(self):
+        self.client._config.get.side_effect = lambda k: {
+            "feishu_app_id": "cli_test_123",
+            "feishu_app_secret": "test_secret_456",
+        }.get(k)
+
         with patch("src.services.feishu_client.httpx.get") as mock_get:
             ok, code, msg = self.client.check_connection()
 
@@ -269,6 +275,18 @@ class TestFeishuClient:
 
             result = self.client.list_task_lists()
             assert result == []
+
+    def test_list_task_lists_raises_reauth_when_user_token_missing(self):
+        self.client._config.get.side_effect = lambda k: {
+            "feishu_app_id": "cli_test_123",
+            "feishu_app_secret": "test_secret_456",
+        }.get(k)
+
+        with pytest.raises(FeishuError) as exc:
+            self.client.list_task_lists()
+
+        assert exc.value.code == -2
+        assert "重新授权" in exc.value.message
 
     def test_list_tasks(self):
         with patch("src.services.feishu_client.httpx.get") as mock_get:
@@ -564,6 +582,13 @@ class TestFeishuClient:
             result = self.client.list_all_incomplete_tasks()
             assert result == []
 
+    def test_list_all_incomplete_tasks_rethrows_auth_invalid_error(self):
+        with patch.object(self.client, "list_task_lists", side_effect=FeishuError(-2, "本地授权已失效，需要重新授权")):
+            with pytest.raises(FeishuError) as exc:
+                self.client.list_all_incomplete_tasks()
+
+        assert exc.value.code == -2
+
 
 
 class TestHumanMessage:
@@ -660,16 +685,11 @@ class TestFeishuOAuth:
         call_kwargs = mock_get.call_args.kwargs
         assert call_kwargs["headers"]["Authorization"] == "Bearer u_token_xyz"
 
-    def test_list_calendars_works_without_oauth(self):
-        with patch("src.services.feishu_client.httpx.get") as mock_get:
-            mock_resp = MagicMock()
-            mock_resp.status_code = 200
-            mock_resp.json.return_value = {"code": 0, "data": {"calendar_list": []}}
-            mock_get.return_value = mock_resp
+    def test_list_calendars_requires_oauth(self):
+        with pytest.raises(FeishuError) as exc:
+            self.client.list_calendars()
 
-            result = self.client.list_calendars()
-
-        assert result == []
+        assert exc.value.code == -2
 
 
 class TestOAuthFlow:

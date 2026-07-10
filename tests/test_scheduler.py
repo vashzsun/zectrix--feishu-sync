@@ -5,6 +5,7 @@ from unittest.mock import patch, MagicMock
 import pytest
 
 from src.services.scheduler import SchedulerManager
+from src.services.feishu_client import FeishuError
 
 
 class TestSchedulerManager:
@@ -146,6 +147,34 @@ class TestSchedulerManager:
 
         assert len(error_received) == 1
         assert "db locked" in error_received[0]
+
+    def test_do_sync_blocks_scheduler_on_oauth_invalid(self):
+        mock_engine = MagicMock()
+        mock_engine.run_full_sync.side_effect = FeishuError(-2, "本地授权已失效，需要重新授权")
+        self.manager._engine = mock_engine
+
+        errors = []
+        signals = []
+        self.manager.sync_error.connect(lambda e: errors.append(e))
+        self.manager.status_changed.connect(lambda running, detail: signals.append((running, detail)))
+
+        self.manager._do_sync()
+
+        assert errors == ["飞书授权已失效，自动同步已停止，请先重新授权"]
+        assert signals[-1] == (False, "飞书授权失效")
+        assert self.manager.is_oauth_blocked is True
+
+    def test_sync_now_rejects_when_oauth_blocked(self):
+        self.manager.block_oauth("飞书授权已失效，自动同步已停止，请先重新授权")
+
+        errors = []
+        self.manager.sync_error.connect(lambda e: errors.append(e))
+
+        result = self.manager.sync_now()
+
+        assert result is False
+        assert errors == ["飞书授权已失效，自动同步已停止，请先重新授权"]
+        self.mock_scheduler.add_job.assert_not_called()
 
     def test_status_changed_signal_on_start(self):
         signals = []

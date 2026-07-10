@@ -30,6 +30,9 @@ from lark_oapi.core.model.request_option import RequestOption
 from src.config import SecureConfig
 from src.utils.logger import get_logger
 
+AUTH_INVALID_MESSAGE = "本地授权已失效，需要重新授权"
+AUTH_INVALID_CODES = {-2, 99991661}
+
 
 class FeishuError(Exception):
     def __init__(self, code: int, message: str):
@@ -55,6 +58,14 @@ class FeishuClient:
             pass
 
     @staticmethod
+    def is_auth_invalid_error(code: int) -> bool:
+        return code in AUTH_INVALID_CODES
+
+    @staticmethod
+    def _auth_invalid_error() -> FeishuError:
+        return FeishuError(-2, AUTH_INVALID_MESSAGE)
+
+    @staticmethod
     def instance() -> FeishuClient:
         if FeishuClient._instance is None:
             FeishuClient._instance = FeishuClient()
@@ -78,7 +89,7 @@ class FeishuClient:
         token = self._config.get("feishu_user_access_token")
         if not token and self._config.consume_invalid_key("feishu_user_access_token"):
             self.invalidate_token()
-            raise FeishuError(-2, "本地授权已失效，需要重新授权")
+            raise self._auth_invalid_error()
         if not token:
             return None
         expires_str = self._config.get("feishu_token_expires_at")
@@ -101,7 +112,7 @@ class FeishuClient:
             if not token:
                 if self._config.consume_invalid_key("feishu_user_access_token"):
                     self.invalidate_token()
-                    raise FeishuError(-2, "本地授权已失效，需要重新授权")
+                    raise self._auth_invalid_error()
                 return True, 0, "连接成功"
             self.list_calendars(page_size=50)
             return True, 0, "连接成功"
@@ -117,6 +128,8 @@ class FeishuClient:
             timeout=30.0,
         )
         data = resp.json()
+        if self.is_auth_invalid_error(data.get("code", -1)):
+            raise self._auth_invalid_error()
         if resp.status_code != 200 or data.get("code", -1) != 0:
             raise FeishuError(data.get("code", resp.status_code), data.get("msg", resp.text))
         items = []
@@ -148,6 +161,8 @@ class FeishuClient:
             timeout=30.0,
         )
         data = resp.json()
+        if self.is_auth_invalid_error(data.get("code", -1)):
+            raise self._auth_invalid_error()
         if resp.status_code != 200 or data.get("code", -1) != 0:
             raise FeishuError(data.get("code", resp.status_code), data.get("msg", resp.text))
         items = []
@@ -182,7 +197,7 @@ class FeishuClient:
         try:
             calendars = self.list_calendars()
         except FeishuError as e:
-            if e.code == -2:
+            if self.is_auth_invalid_error(e.code):
                 raise
             return []
 
@@ -199,7 +214,7 @@ class FeishuClient:
                     ev["calendar_id"] = calendar_id
                 all_events.extend([ev for ev in events if ev.get("status") != "cancelled"])
             except FeishuError as e:
-                if e.code == -2:
+                if self.is_auth_invalid_error(e.code):
                     raise
                 continue
 
@@ -242,18 +257,20 @@ class FeishuClient:
         token = self._config.get("feishu_user_access_token")
         if not token and self._config.consume_invalid_key("feishu_user_access_token"):
             self.invalidate_token()
-            raise FeishuError(-2, "本地授权已失效，需要重新授权")
+            raise self._auth_invalid_error()
         if not token:
-            return {}
+            raise self._auth_invalid_error()
         expires_str = self._config.get("feishu_token_expires_at")
         if expires_str:
             try:
                 if time.time() > int(expires_str) - 300:
                     self._refresh_access_token()
                     token = self._config.get("feishu_user_access_token") or token
-            except FeishuError:
+            except FeishuError as e:
                 self.invalidate_token()
-                return {}
+                if self.is_auth_invalid_error(e.code):
+                    raise self._auth_invalid_error()
+                raise
         return {"Authorization": f"Bearer {token}"}
 
     def list_task_lists(self, page_size: int = 50) -> list[dict]:
@@ -266,6 +283,8 @@ class FeishuClient:
             timeout=30.0,
         )
         data = resp.json()
+        if self.is_auth_invalid_error(data.get("code", -1)):
+            raise self._auth_invalid_error()
         self._diag(f"飞书 tasklists 响应: status={resp.status_code}, items={len(data.get('data', {}).get('items', []))}")
         if resp.status_code != 200 or data.get("code", -1) != 0:
             raise FeishuError(data.get("code", resp.status_code), data.get("msg", resp.text))
@@ -288,6 +307,8 @@ class FeishuClient:
             timeout=30.0,
         )
         data = resp.json()
+        if self.is_auth_invalid_error(data.get("code", -1)):
+            raise self._auth_invalid_error()
         self._diag(f"飞书 tasks 响应: tasklist_guid={tasklist_guid}, status={resp.status_code}, items={len(data.get('data', {}).get('items', []))}")
         if resp.status_code != 200 or data.get("code", -1) != 0:
             raise FeishuError(data.get("code", resp.status_code), data.get("msg", resp.text))
@@ -456,9 +477,9 @@ class FeishuClient:
         refresh_token = self._config.get("feishu_refresh_token")
         if not refresh_token and self._config.consume_invalid_key("feishu_refresh_token"):
             self.invalidate_token()
-            raise FeishuError(-2, "本地授权已失效，需要重新授权")
+            raise self._auth_invalid_error()
         if not refresh_token:
-            raise FeishuError(-1, "refresh_token 不存在，请重新授权")
+            raise self._auth_invalid_error()
         resp = httpx.post(
             "https://open.feishu.cn/open-apis/authen/v2/oauth/token",
             json={
@@ -470,6 +491,8 @@ class FeishuClient:
             timeout=30.0,
         )
         data = resp.json()
+        if self.is_auth_invalid_error(data.get("code", -1)):
+            raise self._auth_invalid_error()
         if resp.status_code != 200 or data.get("code", -1) != 0:
             raise FeishuError(data.get("code", resp.status_code), data.get("msg", resp.text))
         inner = data.get("data", data)

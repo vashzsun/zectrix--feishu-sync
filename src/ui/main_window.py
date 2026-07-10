@@ -365,7 +365,9 @@ class MainWindow(QMainWindow):
         self.window_shown.emit()
 
     def set_sync_status(self, running: bool, detail: str = ""):
-        if running:
+        if detail == "飞书授权失效":
+            self.status_label.setText("🔴 同步已阻断 · 飞书授权失效")
+        elif running:
             self.status_label.setText(f"🟢 同步运行中{' · ' + detail if detail else ''}")
         else:
             self.status_label.setText(f"🟡 同步已暂停{' · ' + detail if detail else ''}")

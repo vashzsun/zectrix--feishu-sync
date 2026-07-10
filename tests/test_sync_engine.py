@@ -133,6 +133,16 @@ class TestSyncEngine:
                 engine._fetch_from_feishu(sync_days=9)
         mock_events.assert_called_once_with(sync_days=9)
 
+    def test_fetch_from_feishu_raises_auth_invalid_and_stops_before_calendar_fetch(self):
+        engine = SyncEngine()
+        with patch.object(engine._feishu, "list_all_incomplete_tasks", side_effect=FeishuError(-2, "本地授权已失效，需要重新授权")):
+            with patch.object(engine._feishu, "list_all_calendar_events") as mock_events:
+                with pytest.raises(FeishuError) as exc:
+                    engine._fetch_from_feishu(sync_days=9)
+
+        assert exc.value.code == -2
+        mock_events.assert_not_called()
+
     def test_run_full_sync_stops_before_phase2_when_task_fetch_fails(self):
         engine = SyncEngine()
         with patch.object(engine, "_fetch_from_feishu", side_effect=FeishuError(-1, "飞书任务刷新超时")):
