@@ -150,13 +150,17 @@ class TestSchedulerManager:
 
     def test_do_sync_blocks_scheduler_on_oauth_invalid(self):
         mock_engine = MagicMock()
-        mock_engine.run_full_sync.side_effect = FeishuError(-2, "本地授权已失效，需要重新授权")
+        mock_engine.run_full_sync.side_effect = FeishuError(
+            -2, "本地授权已失效，需要重新授权"
+        )
         self.manager._engine = mock_engine
 
         errors = []
         signals = []
         self.manager.sync_error.connect(lambda e: errors.append(e))
-        self.manager.status_changed.connect(lambda running, detail: signals.append((running, detail)))
+        self.manager.status_changed.connect(
+            lambda running, detail: signals.append((running, detail))
+        )
 
         self.manager._do_sync()
 
@@ -178,14 +182,18 @@ class TestSchedulerManager:
 
     def test_status_changed_signal_on_start(self):
         signals = []
-        self.manager.status_changed.connect(lambda running, detail: signals.append((running, detail)))
+        self.manager.status_changed.connect(
+            lambda running, detail: signals.append((running, detail))
+        )
         self.manager.start()
         assert len(signals) >= 1
         assert signals[0] == (True, "运行中")
 
     def test_status_changed_signal_on_pause_resume(self):
         signals = []
-        self.manager.status_changed.connect(lambda running, detail: signals.append((running, detail)))
+        self.manager.status_changed.connect(
+            lambda running, detail: signals.append((running, detail))
+        )
         self.manager.start()
         signals.clear()
         self.manager.pause()
@@ -193,6 +201,11 @@ class TestSchedulerManager:
         signals.clear()
         self.manager.resume()
         assert signals[0] == (True, "运行中")
+
+    def test_update_delete_unlinked_todos_updates_engine(self):
+        self.manager.update_delete_unlinked_todos(False)
+
+        assert self.manager._engine.delete_unlinked_todos is False
 
     def test_update_sync_days(self):
         self.manager.update_sync_days(30)

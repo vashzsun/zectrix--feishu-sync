@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import os
 import sqlite3
 import sys
 import pytest
-from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 from src.config import SecureConfig
 
@@ -19,6 +17,7 @@ def test_config_singleton():
 def test_encrypt_decrypt_roundtrip(temp_db_path):
     with patch.object(SecureConfig, "_load_or_create_cipher") as mock_load:
         from cryptography.fernet import Fernet
+
         key = Fernet.generate_key()
         cipher = Fernet(key)
 
@@ -35,6 +34,7 @@ def test_encrypt_decrypt_roundtrip(temp_db_path):
 
 def test_get_returns_none_for_missing_key(temp_db_path):
     from src.models.database import init_db, close_db
+
     init_db(str(temp_db_path))
     config = SecureConfig.instance()
     result = config.get("feishu_app_id")
@@ -43,11 +43,13 @@ def test_get_returns_none_for_missing_key(temp_db_path):
 
 
 def test_set_and_get_persists_value(temp_db_path):
-    from src.models.database import init_db, get_connection, close_db
+    from src.models.database import init_db, close_db
+
     init_db(str(temp_db_path))
 
     with patch.object(SecureConfig, "_load_or_create_cipher") as mock_load:
         from cryptography.fernet import Fernet
+
         cipher = Fernet(Fernet.generate_key())
 
         def _fake_load():
@@ -64,11 +66,13 @@ def test_set_and_get_persists_value(temp_db_path):
 
 
 def test_delete_removes_from_cache_and_db(temp_db_path):
-    from src.models.database import init_db, get_connection, close_db
+    from src.models.database import init_db, close_db
+
     init_db(str(temp_db_path))
 
     with patch.object(SecureConfig, "_load_or_create_cipher") as mock_load:
         from cryptography.fernet import Fernet
+
         cipher = Fernet(Fernet.generate_key())
 
         def _fake_load():
@@ -86,11 +90,13 @@ def test_delete_removes_from_cache_and_db(temp_db_path):
 
 
 def test_cache_prevents_duplicate_decrypt(temp_db_path):
-    from src.models.database import init_db, get_connection, close_db
+    from src.models.database import init_db, close_db
+
     init_db(str(temp_db_path))
 
     with patch.object(SecureConfig, "_load_or_create_cipher") as mock_load:
         from cryptography.fernet import Fernet
+
         cipher = Fernet(Fernet.generate_key())
 
         def _fake_load():
@@ -121,6 +127,7 @@ def test_cache_prevents_duplicate_decrypt(temp_db_path):
 
 def test_get_db_path_uses_portable_data_dir_for_source_mode(monkeypatch):
     from src.config import _get_db_path, _project_root
+
     monkeypatch.delenv("DATA_DIR", raising=False)
     monkeypatch.setattr(sys, "frozen", False, raising=False)
     expected = _project_root() / "data" / "data.db"
@@ -129,26 +136,36 @@ def test_get_db_path_uses_portable_data_dir_for_source_mode(monkeypatch):
 
 def test_get_db_path_uses_executable_dir_for_frozen_mode(monkeypatch, tmp_path):
     from src.config import _get_db_path
+
     monkeypatch.delenv("DATA_DIR", raising=False)
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    monkeypatch.setattr(sys, "executable", str(tmp_path / "极趣同步.exe"), raising=False)
+    monkeypatch.setattr(
+        sys, "executable", str(tmp_path / "极趣同步.exe"), raising=False
+    )
     expected = tmp_path / "data" / "data.db"
     assert _get_db_path() == expected
 
 
-def test_get_runtime_lock_path_is_independent_from_data_dir_on_windows(monkeypatch, tmp_path):
+def test_get_runtime_lock_path_is_independent_from_data_dir_on_windows(
+    monkeypatch, tmp_path
+):
     from src.config import get_runtime_lock_path
+
     monkeypatch.setattr(sys, "platform", "win32", raising=False)
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "LocalAppData"))
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "PortableDataRoot"))
 
     path = get_runtime_lock_path()
 
-    assert path == tmp_path / "LocalAppData" / "zectrix-feishu-sync" / "runtime" / "app.lock"
+    assert (
+        path
+        == tmp_path / "LocalAppData" / "zectrix-feishu-sync" / "runtime" / "app.lock"
+    )
 
 
 def test_get_db_path_migrates_legacy_db_on_first_access(monkeypatch, tmp_path):
     from src.config import _get_db_path, _project_root
+
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "portable-root"))
     monkeypatch.setattr(sys, "frozen", False, raising=False)
 
@@ -170,7 +187,9 @@ def test_get_db_path_migrates_legacy_db_on_first_access(monkeypatch, tmp_path):
 
         new_db = _get_db_path()
         copied = sqlite3.connect(new_db)
-        row = copied.execute("SELECT encrypted_value FROM secrets WHERE key=?", ("feishu_app_id",)).fetchone()
+        row = copied.execute(
+            "SELECT encrypted_value FROM secrets WHERE key=?", ("feishu_app_id",)
+        ).fetchone()
         copied.close()
 
         assert row[0] == "legacy_token"
@@ -181,7 +200,8 @@ def test_get_db_path_migrates_legacy_db_on_first_access(monkeypatch, tmp_path):
 
 def test_load_or_create_cipher_migrates_legacy_keystore(monkeypatch, tmp_path):
     from src.config import SecureConfig, _project_root, _gen_fallback_key, get_data_dir
-    monkeypatch.delenv("DATA_DIR", raising=False)
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "portable-root"))
     monkeypatch.setattr(sys, "frozen", False, raising=False)
     monkeypatch.setattr("src.config.KEYRING_AVAILABLE", False)
 
@@ -200,10 +220,12 @@ def test_load_or_create_cipher_migrates_legacy_keystore(monkeypatch, tmp_path):
 
 def test_get_propagates_unexpected_errors(temp_db_path):
     from src.models.database import init_db, close_db
+
     init_db(str(temp_db_path))
 
     with patch.object(SecureConfig, "_load_or_create_cipher") as mock_load:
         from cryptography.fernet import Fernet
+
         cipher = Fernet(Fernet.generate_key())
 
         def _fake_load():
@@ -211,7 +233,6 @@ def test_get_propagates_unexpected_errors(temp_db_path):
 
         mock_load.side_effect = _fake_load
 
-        import src.config as cfg_mod
         SecureConfig._instance = None
         config = SecureConfig()
         config.set("test_key", "test_val")
@@ -227,9 +248,11 @@ def test_get_propagates_unexpected_errors(temp_db_path):
 def test_gen_fallback_key_deterministic(monkeypatch, tmp_path):
     import platform
     import uuid
+
     monkeypatch.setattr(uuid, "getnode", lambda: 12345)
     monkeypatch.setattr(platform, "node", lambda: "test-host")
     from src.config import _gen_fallback_key
+
     k1 = _gen_fallback_key()
     k2 = _gen_fallback_key()
     assert k1 == k2
@@ -239,6 +262,7 @@ def test_keyring_success_path(monkeypatch, tmp_path):
     monkeypatch.setattr("src.config.KEYRING_AVAILABLE", True)
     with patch("src.config.keyring") as mock_kr:
         from cryptography.fernet import Fernet
+
         real_key = Fernet.generate_key()
         Fernet_instance = Fernet(real_key)
         mock_kr.get_password.return_value = real_key.decode()
@@ -253,9 +277,11 @@ def test_keyring_success_path(monkeypatch, tmp_path):
 
 def test_non_ascii_encrypt_decrypt(temp_db_path):
     from src.models.database import init_db, close_db
+
     init_db(str(temp_db_path))
     with patch.object(SecureConfig, "_load_or_create_cipher") as mock_load:
         from cryptography.fernet import Fernet
+
         cipher = Fernet(Fernet.generate_key())
 
         def _fake_load():
@@ -273,10 +299,12 @@ def test_non_ascii_encrypt_decrypt(temp_db_path):
 
 def test_get_invalid_token_clears_secret_and_marks_invalid(temp_db_path):
     from src.models.database import init_db, get_connection, close_db
+
     init_db(str(temp_db_path))
 
     with patch.object(SecureConfig, "_load_or_create_cipher") as mock_load:
         from cryptography.fernet import Fernet
+
         good_cipher = Fernet(Fernet.generate_key())
         bad_cipher = Fernet(Fernet.generate_key())
 
@@ -308,10 +336,12 @@ def test_get_invalid_token_clears_secret_and_marks_invalid(temp_db_path):
 
 def test_get_propagates_unexpected_errors(temp_db_path):
     from src.models.database import init_db, close_db
+
     init_db(str(temp_db_path))
 
     with patch.object(SecureConfig, "_load_or_create_cipher") as mock_load:
         from cryptography.fernet import Fernet
+
         cipher = Fernet(Fernet.generate_key())
 
         def _fake_load():
@@ -319,7 +349,6 @@ def test_get_propagates_unexpected_errors(temp_db_path):
 
         mock_load.side_effect = _fake_load
 
-        import src.config as cfg_mod
         SecureConfig._instance = None
         config = SecureConfig()
         config.set("test_key", "test_val")
@@ -335,9 +364,11 @@ def test_get_propagates_unexpected_errors(temp_db_path):
 def test_gen_fallback_key_deterministic(monkeypatch, tmp_path):
     import platform
     import uuid
+
     monkeypatch.setattr(uuid, "getnode", lambda: 12345)
     monkeypatch.setattr(platform, "node", lambda: "test-host")
     from src.config import _gen_fallback_key
+
     k1 = _gen_fallback_key()
     k2 = _gen_fallback_key()
     assert k1 == k2
@@ -347,6 +378,7 @@ def test_keyring_success_path(monkeypatch, tmp_path):
     monkeypatch.setattr("src.config.KEYRING_AVAILABLE", True)
     with patch("src.config.keyring") as mock_kr:
         from cryptography.fernet import Fernet
+
         real_key = Fernet.generate_key()
         Fernet_instance = Fernet(real_key)
         mock_kr.get_password.return_value = real_key.decode()
@@ -361,9 +393,11 @@ def test_keyring_success_path(monkeypatch, tmp_path):
 
 def test_non_ascii_encrypt_decrypt(temp_db_path):
     from src.models.database import init_db, close_db
+
     init_db(str(temp_db_path))
     with patch.object(SecureConfig, "_load_or_create_cipher") as mock_load:
         from cryptography.fernet import Fernet
+
         cipher = Fernet(Fernet.generate_key())
 
         def _fake_load():
@@ -381,10 +415,12 @@ def test_non_ascii_encrypt_decrypt(temp_db_path):
 
 def test_get_invalid_token_clears_secret_and_marks_invalid(temp_db_path):
     from src.models.database import init_db, get_connection, close_db
+
     init_db(str(temp_db_path))
 
     with patch.object(SecureConfig, "_load_or_create_cipher") as mock_load:
         from cryptography.fernet import Fernet
+
         good_cipher = Fernet(Fernet.generate_key())
         bad_cipher = Fernet(Fernet.generate_key())
 

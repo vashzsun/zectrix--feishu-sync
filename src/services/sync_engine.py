@@ -14,6 +14,14 @@ class SyncEngine:
         self._feishu = FeishuClient.instance()
         self._zectrix = ZectrixClient()
         self._logger = get_logger()
+        self._delete_unlinked_todos = True
+
+    @property
+    def delete_unlinked_todos(self) -> bool:
+        return self._delete_unlinked_todos
+
+    def set_delete_unlinked_todos(self, enabled: bool):
+        self._delete_unlinked_todos = enabled
 
     @staticmethod
     def _raise_zectrix_sync_errors(errors: list[str]):
@@ -42,6 +50,10 @@ class SyncEngine:
     def _is_overdue_task(self, task: dict) -> bool:
         due_at = self._parse_schedule_datetime(task.get("due_date", ""))
         return due_at is not None and due_at < datetime.now()
+
+    def _is_expired_event(self, event: dict) -> bool:
+        end_at = self._parse_schedule_datetime(event.get("end_time", ""))
+        return end_at is not None and end_at < datetime.now()
 
     def _todo_due_fields(self, item: dict) -> tuple[str, str]:
         if item["source_type"] == "calendar_event":
@@ -95,19 +107,15 @@ class SyncEngine:
         except Exception:
             pass
 
-        self._logger.info(f"Sync complete: {total['devices']} devices, created {total['created']} updated {total['updated']} deleted {total['deleted']}")
-
-        try:
-            from src.models.feishu_items import FeishuItemStore
-            FeishuItemStore().delete_expired_events()
-        except Exception:
-            pass
+        self._logger.info(
+            f"Sync complete: {total['devices']} devices, created {total['created']} updated {total['updated']} deleted {total['deleted']}"
+        )
 
         return total
 
     def _fetch_from_feishu(self, sync_days: int = 3):
-        from src.models.feishu_items import FeishuItemStore
         from src.config import SecureConfig
+        from src.models.feishu_items import FeishuItemStore
 
         store = FeishuItemStore()
         config = SecureConfig.instance()
@@ -146,7 +154,9 @@ class SyncEngine:
             store.mark_orphaned(active_ids_for_orphan, "task", app_id)
         except FeishuError as e:
             if self._feishu.is_auth_invalid_error(e.code):
-                self._logger.exception("Phase 1: Feishu auth invalid while fetching tasks")
+                self._logger.exception(
+                    "Phase 1: Feishu auth invalid while fetching tasks"
+                )
                 raise
             self._logger.exception("Phase 1: Failed to fetch tasks from Feishu")
         except Exception:
@@ -157,6 +167,8 @@ class SyncEngine:
         try:
             events = self._feishu.list_all_calendar_events(sync_days=sync_days)
             for ev in events:
+                if self._is_expired_event(ev):
+                    continue
                 content = json.dumps(ev, sort_keys=True)
                 content_hash = hashlib.sha256(content.encode()).hexdigest()
                 active_event_ids.append(ev["event_id"])
@@ -177,20 +189,28 @@ class SyncEngine:
                     "zectrix_api_key": api_key,
                 }
                 store.upsert(item)
-            active_ids_for_orphan = active_event_ids if active_event_ids else ["__none__"]
+            active_ids_for_orphan = (
+                active_event_ids if active_event_ids else ["__none__"]
+            )
             store.mark_orphaned(active_ids_for_orphan, "calendar_event", app_id)
         except FeishuError as e:
             if self._feishu.is_auth_invalid_error(e.code):
-                self._logger.exception("Phase 1: Feishu auth invalid while fetching calendar events")
+                self._logger.exception(
+                    "Phase 1: Feishu auth invalid while fetching calendar events"
+                )
                 raise
-            self._logger.exception("Phase 1: Failed to fetch calendar events from Feishu")
+            self._logger.exception(
+                "Phase 1: Failed to fetch calendar events from Feishu"
+            )
         except Exception:
-            self._logger.exception("Phase 1: Failed to fetch calendar events from Feishu")
+            self._logger.exception(
+                "Phase 1: Failed to fetch calendar events from Feishu"
+            )
 
     def _push_to_zectrix(self) -> dict:
+        from src.config import SecureConfig
         from src.models.feishu_items import FeishuItemStore
         from src.models.sync_mapping import SyncMappingStore
-        from src.config import SecureConfig
 
         store = FeishuItemStore()
         mapping_store = SyncMappingStore()
@@ -205,12 +225,15 @@ class SyncEngine:
             devices = self._zectrix.list_devices()
         except ZectrixError as e:
             self._logger.exception("Phase 2: Failed to list devices")
-            raise ZectrixError(e.code, f"获取设备列表失败：[{e.code}] {e.message}") from e
+            raise ZectrixError(
+                e.code, f"获取设备列表失败：[{e.code}] {e.message}"
+            ) from e
 
         device_count = len(devices)
         items_to_push = store.get_items_for_push(api_key)
         orphaned = [
-            it for it in store.get_items_for_sync(api_key)
+            it
+            for it in store.get_items_for_sync(api_key)
             if it["sync_status"] in {"orphaned", "completed_pending_cleanup"}
         ]
 
@@ -223,57 +246,132 @@ class SyncEngine:
                     title = item["summary"]
                     description = item.get("description", "")
                     due_date, due_time = self._todo_due_fields(item)
-                    mapping = mapping_store.get_mapping(item["source_type"], item["feishu_id"], device_id)
+                    mapping = mapping_store.get_mapping(
+                        item["source_type"], item["feishu_id"], device_id
+                    )
                     zectrix_id = mapping["zectrix_todo_id"] if mapping else None
 
-                    if zectrix_id is None and device_count == 1 and item.get("zectrix_todo_id") is not None:
+                    if (
+                        zectrix_id is None
+                        and device_count == 1
+                        and item.get("zectrix_todo_id") is not None
+                    ):
                         zectrix_id = item["zectrix_todo_id"]
-                        mapping_store.upsert_mapping(item["source_type"], item["feishu_id"], device_id, zectrix_id, item["content_hash"])
+                        mapping_store.upsert_mapping(
+                            item["source_type"],
+                            item["feishu_id"],
+                            device_id,
+                            zectrix_id,
+                            item["content_hash"],
+                        )
 
                     if zectrix_id is None:
                         try:
-                            zectrix_id = self._find_existing_todo_on_device(device_id, item)
+                            zectrix_id = self._find_existing_todo_on_device(
+                                device_id, item
+                            )
                         except ZectrixError as e:
-                            self._logger.error(f"List Zectrix todos failed on {device_id}: [{e.code}] {e.message}")
-                            zectrix_errors.append(f"查询设备待办失败：{title} - [{e.code}] {e.message}")
+                            self._logger.error(
+                                f"List Zectrix todos failed on {device_id}: [{e.code}] {e.message}"
+                            )
+                            zectrix_errors.append(
+                                f"查询设备待办失败：{title} - [{e.code}] {e.message}"
+                            )
                             continue
                         if zectrix_id is not None:
-                            mapping_store.upsert_mapping(item["source_type"], item["feishu_id"], device_id, zectrix_id, item["content_hash"])
+                            mapping_store.upsert_mapping(
+                                item["source_type"],
+                                item["feishu_id"],
+                                device_id,
+                                zectrix_id,
+                                item["content_hash"],
+                            )
 
                     if zectrix_id is not None:
                         try:
-                            self._zectrix.update_todo(zectrix_id, title=title, description=description, dueDate=due_date, dueTime=due_time)
-                            mapping_store.upsert_mapping(item["source_type"], item["feishu_id"], device_id, zectrix_id, item["content_hash"])
+                            self._zectrix.update_todo(
+                                zectrix_id,
+                                title=title,
+                                description=description,
+                                dueDate=due_date,
+                                dueTime=due_time,
+                            )
+                            mapping_store.upsert_mapping(
+                                item["source_type"],
+                                item["feishu_id"],
+                                device_id,
+                                zectrix_id,
+                                item["content_hash"],
+                            )
                             result["updated"] += 1
-                            self._logger.info(f"Updated Zectrix todo {zectrix_id}: {title}")
+                            self._logger.info(
+                                f"Updated Zectrix todo {zectrix_id}: {title}"
+                            )
                         except ZectrixError as e:
-                            self._logger.error(f"Update Zectrix todo {zectrix_id} failed on {device_id}: [{e.code}] {e.message}")
-                            zectrix_errors.append(f"更新任务失败：{title} - [{e.code}] {e.message}")
+                            self._logger.error(
+                                f"Update Zectrix todo {zectrix_id} failed on {device_id}: [{e.code}] {e.message}"
+                            )
+                            zectrix_errors.append(
+                                f"更新任务失败：{title} - [{e.code}] {e.message}"
+                            )
                             continue
                     else:
                         try:
-                            zr = self._zectrix.create_todo(device_id=device_id, title=title, description=description, dueDate=due_date, dueTime=due_time)
+                            zr = self._zectrix.create_todo(
+                                device_id=device_id,
+                                title=title,
+                                description=description,
+                                dueDate=due_date,
+                                dueTime=due_time,
+                            )
                             zectrix_id = zr.get("id")
                             if zectrix_id is None:
-                                self._logger.error(f"Create returned null ID for item {item['feishu_id']} on {device_id}")
+                                self._logger.error(
+                                    f"Create returned null ID for item {item['feishu_id']} on {device_id}"
+                                )
                                 continue
-                            mapping_store.upsert_mapping(item["source_type"], item["feishu_id"], device_id, zectrix_id, item["content_hash"])
+                            mapping_store.upsert_mapping(
+                                item["source_type"],
+                                item["feishu_id"],
+                                device_id,
+                                zectrix_id,
+                                item["content_hash"],
+                            )
                             result["created"] += 1
-                            self._logger.info(f"Created Zectrix todo {zectrix_id}: {title}")
+                            self._logger.info(
+                                f"Created Zectrix todo {zectrix_id}: {title}"
+                            )
                         except ZectrixError as e:
-                            self._logger.error(f"Create Zectrix todo failed for {item['feishu_id']} on {device_id}: [{e.code}] {e.message}")
-                            zectrix_errors.append(f"创建任务失败：{title} - [{e.code}] {e.message}")
+                            self._logger.error(
+                                f"Create Zectrix todo failed for {item['feishu_id']} on {device_id}: [{e.code}] {e.message}"
+                            )
+                            zectrix_errors.append(
+                                f"创建任务失败：{title} - [{e.code}] {e.message}"
+                            )
                             continue
 
                     if device_count == 1:
-                        store.mark_synced(item["feishu_id"], item["source_type"], item.get("feishu_app_id", "default"), zectrix_todo_id=zectrix_id)
+                        store.mark_synced(
+                            item["feishu_id"],
+                            item["source_type"],
+                            item.get("feishu_app_id", "default"),
+                            zectrix_todo_id=zectrix_id,
+                        )
                     else:
-                        store.mark_synced(item["feishu_id"], item["source_type"], item.get("feishu_app_id", "default"))
+                        store.mark_synced(
+                            item["feishu_id"],
+                            item["source_type"],
+                            item.get("feishu_app_id", "default"),
+                        )
                 except Exception:
-                    self._logger.exception(f"Push failed for item {item.get('feishu_id')} on device {device_id}")
+                    self._logger.exception(
+                        f"Push failed for item {item.get('feishu_id')} on device {device_id}"
+                    )
 
         for item in orphaned:
-            mappings = mapping_store.list_mappings_for_item(item["source_type"], item["feishu_id"])
+            mappings = mapping_store.list_mappings_for_item(
+                item["source_type"], item["feishu_id"]
+            )
             if not mappings and device_count == 1:
                 device_id = devices[0].get("deviceId", "")
                 zectrix_id = item.get("zectrix_todo_id")
@@ -281,22 +379,89 @@ class SyncEngine:
                     try:
                         zectrix_id = self._find_existing_todo_on_device(device_id, item)
                     except ZectrixError as e:
-                        self._logger.error(f"List Zectrix todos failed on {device_id}: [{e.code}] {e.message}")
-                        zectrix_errors.append(f"查询设备待办失败：{item['summary']} - [{e.code}] {e.message}")
+                        self._logger.error(
+                            f"List Zectrix todos failed on {device_id}: [{e.code}] {e.message}"
+                        )
+                        zectrix_errors.append(
+                            f"查询设备待办失败：{item['summary']} - [{e.code}] {e.message}"
+                        )
                         continue
                 if zectrix_id is not None:
                     mappings = [{"device_id": device_id, "zectrix_todo_id": zectrix_id}]
             for mapping in mappings:
                 try:
                     self._zectrix.delete_todo(mapping["zectrix_todo_id"])
-                    mapping_store.delete_mapping(item["source_type"], item["feishu_id"], mapping["device_id"])
+                    mapping_store.delete_mapping(
+                        item["source_type"], item["feishu_id"], mapping["device_id"]
+                    )
                     result["deleted"] += 1
-                    self._logger.info(f"Deleted orphaned Zectrix todo {mapping['zectrix_todo_id']}: {item['summary']}")
+                    self._logger.info(
+                        f"Deleted orphaned Zectrix todo {mapping['zectrix_todo_id']}: {item['summary']}"
+                    )
                 except ZectrixError as e:
-                    self._logger.error(f"Delete Zectrix todo {mapping['zectrix_todo_id']} failed: [{e.code}] {e.message}")
-                    zectrix_errors.append(f"删除任务失败：{item['summary']} - [{e.code}] {e.message}")
+                    self._logger.error(
+                        f"Delete Zectrix todo {mapping['zectrix_todo_id']} failed: [{e.code}] {e.message}"
+                    )
+                    zectrix_errors.append(
+                        f"删除任务失败：{item['summary']} - [{e.code}] {e.message}"
+                    )
                 except Exception:
-                    self._logger.exception(f"Delete failed for item {item.get('feishu_id')}")
+                    self._logger.exception(
+                        f"Delete failed for item {item.get('feishu_id')}"
+                    )
+
+        for mapping in mapping_store.list_dangling_calendar_mappings():
+            todo_id = mapping.get("zectrix_todo_id")
+            if todo_id is None:
+                continue
+            try:
+                self._zectrix.delete_todo(todo_id)
+                mapping_store.delete_mapping(
+                    mapping["feishu_ref_type"],
+                    mapping["feishu_ref_id"],
+                    mapping["device_id"],
+                )
+                result["deleted"] += 1
+                self._logger.info(f"Deleted dangling Zectrix calendar todo {todo_id}")
+            except ZectrixError as e:
+                self._logger.error(
+                    f"Delete dangling Zectrix todo {todo_id} failed: [{e.code}] {e.message}"
+                )
+                zectrix_errors.append(f"删除遗留日程失败：[{e.code}] {e.message}")
+
+        if self._delete_unlinked_todos:
+            for device in devices:
+                device_id = device.get("deviceId", "")
+                linked_todo_ids = {
+                    mapping["zectrix_todo_id"]
+                    for mapping in mapping_store.list_mappings_for_device(device_id)
+                    if mapping.get("zectrix_todo_id") is not None
+                }
+                try:
+                    todos = self._zectrix.list_todos(device_id=device_id)
+                except ZectrixError as e:
+                    self._logger.error(
+                        f"List Zectrix todos failed on {device_id}: [{e.code}] {e.message}"
+                    )
+                    zectrix_errors.append(f"查询设备待办失败：[{e.code}] {e.message}")
+                    continue
+                for todo in todos:
+                    todo_id = todo.get("id")
+                    if todo_id is None or todo_id in linked_todo_ids:
+                        continue
+                    try:
+                        self._zectrix.delete_todo(todo_id)
+                        result["deleted"] += 1
+                        self._logger.info(
+                            f"Deleted unlinked Zectrix todo {todo_id} on {device_id}"
+                        )
+                    except ZectrixError as e:
+                        self._logger.error(
+                            f"Delete unlinked Zectrix todo {todo_id} failed: [{e.code}] {e.message}"
+                        )
+                        zectrix_errors.append(
+                            f"删除未关联待办失败：[{e.code}] {e.message}"
+                        )
 
         store.delete_orphaned_items(api_key)
         self._raise_zectrix_sync_errors(zectrix_errors)

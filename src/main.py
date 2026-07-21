@@ -3,23 +3,22 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
-import traceback
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtWidgets import QApplication, QMessageBox, QFileDialog
-from PySide6.QtCore import Qt, QTimer, QLockFile, Signal, QObject, QThread, Slot
+from PySide6.QtCore import QLockFile, QObject, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from src.config import SecureConfig, get_runtime_lock_path
-from src.models.database import init_db, close_db, get_connection
 from src.log_handler import init_log_bridge, init_secrets_masking
-from src.ui.main_window import MainWindow
-from src.ui.tray import TrayManager
-from src.services.zectrix_client import ZectrixClient
+from src.models.database import close_db, get_connection, init_db
+from src.services.autostart import AutoStartManager
 from src.services.feishu_client import FeishuClient, FeishuError
 from src.services.scheduler import SchedulerManager
-from src.services.autostart import AutoStartManager
+from src.services.zectrix_client import ZectrixClient
+from src.ui.main_window import MainWindow
+from src.ui.tray import TrayManager
 from src.utils.logger import get_logger, setup_logger
 
 
@@ -67,7 +66,14 @@ class FeishuCacheWorker(QObject):
 
 
 class SyncUiBridge(QObject):
-    def __init__(self, window, scheduler, refresh_feishu_lists, refresh_sync_task_list, parent=None):
+    def __init__(
+        self,
+        window,
+        scheduler,
+        refresh_feishu_lists,
+        refresh_sync_task_list,
+        parent=None,
+    ):
         super().__init__(parent)
         self._window = window
         self._scheduler = scheduler
@@ -110,7 +116,9 @@ class SyncUiBridge(QObject):
         self._set_sync_busy(False)
         self._restore_status()
         if self._scheduler.is_oauth_blocked:
-            self._window.feishu_tab.set_auth_invalid("飞书授权已失效，自动同步已停止，请点击“重新授权”恢复同步")
+            self._window.feishu_tab.set_auth_invalid(
+                "飞书授权已失效，自动同步已停止，请点击“重新授权”恢复同步"
+            )
             if self._window.isVisible():
                 QMessageBox.critical(self._window, "飞书授权失效", error_msg)
             return
@@ -199,16 +207,24 @@ def main():
 
     log_emitter.message_received.connect(window.log_tab.append_log)
     window.log_tab.filter_all.clicked.connect(lambda: window.log_tab.set_filter("all"))
-    window.log_tab.filter_calendar.clicked.connect(lambda: window.log_tab.set_filter("calendar"))
-    window.log_tab.filter_task.clicked.connect(lambda: window.log_tab.set_filter("task"))
-    window.log_tab.filter_error.clicked.connect(lambda: window.log_tab.set_filter("error"))
+    window.log_tab.filter_calendar.clicked.connect(
+        lambda: window.log_tab.set_filter("calendar")
+    )
+    window.log_tab.filter_task.clicked.connect(
+        lambda: window.log_tab.set_filter("task")
+    )
+    window.log_tab.filter_error.clicked.connect(
+        lambda: window.log_tab.set_filter("error")
+    )
 
     startup_sync_state = {"enabled": True, "pending": True}
     startup_window_state = {"minimized": False}
 
     def _apply_oauth_block(message: str, notify: bool):
         scheduler.block_oauth(oauth_block_message)
-        window.feishu_tab.set_auth_invalid("飞书授权已失效，自动同步已停止，请点击“重新授权”恢复同步")
+        window.feishu_tab.set_auth_invalid(
+            "飞书授权已失效，自动同步已停止，请点击“重新授权”恢复同步"
+        )
         tray.set_oauth_blocked(message, notify=notify)
 
     def _clear_oauth_block():
@@ -226,7 +242,9 @@ def main():
             app_id = config.get("feishu_app_id")
             logger.info(f"加载已保存飞书 App ID: {'存在' if app_id else '缺失'}")
             app_secret = config.get("feishu_app_secret")
-            logger.info(f"加载已保存飞书 App Secret: {'存在' if app_secret else '缺失'}")
+            logger.info(
+                f"加载已保存飞书 App Secret: {'存在' if app_secret else '缺失'}"
+            )
             if app_id:
                 window.feishu_tab.app_id_input.setText(app_id)
             if app_secret:
@@ -240,7 +258,9 @@ def main():
                 except json.JSONDecodeError:
                     logger.warning("已保存的同步设置解析失败，使用当前默认值")
             if autostart.is_supported():
-                window.settings_tab.set_settings({"launch_at_login": autostart.is_enabled()})
+                window.settings_tab.set_settings(
+                    {"launch_at_login": autostart.is_enabled()}
+                )
         except Exception:
             logger.exception("加载已保存配置失败")
 
@@ -253,8 +273,7 @@ def main():
             conn = get_connection()
             for d in devices:
                 existing = conn.execute(
-                    "SELECT id FROM device_mappings WHERE device_id=?",
-                    (d["deviceId"],)
+                    "SELECT id FROM device_mappings WHERE device_id=?", (d["deviceId"],)
                 ).fetchone()
                 if not existing:
                     conn.execute(
@@ -270,6 +289,7 @@ def main():
     def _refresh_feishu_lists():
         try:
             from src.models.feishu_items import FeishuItemStore
+
             store = FeishuItemStore()
             key = config.get("zectrix_api_key") or "default"
             logger.info(f"刷新飞书列表使用的 zectrix_api_key: {key}")
@@ -279,15 +299,19 @@ def main():
             window.feishu_tab.set_calendar_list(events)
             window.feishu_tab.set_task_list(tasks)
             logger.info(f"刷新飞书列表结果: events={len(events)}, tasks={len(tasks)}")
-            logger.debug(f"feishu lists refreshed: {len(events)} events, {len(tasks)} tasks")
+            logger.debug(
+                f"feishu lists refreshed: {len(events)} events, {len(tasks)} tasks"
+            )
         except Exception as e:
             logger.warning(f"refresh feishu lists failed: {e}")
             import traceback
+
             logger.warning(traceback.format_exc())
 
     def _refresh_sync_task_list():
         try:
             from src.models.feishu_items import FeishuItemStore
+
             store = FeishuItemStore()
             key = config.get("zectrix_api_key") or "default"
             logger.info(f"刷新同步任务列表使用的 zectrix_api_key: {key}")
@@ -400,7 +424,9 @@ def main():
     window.feishu_tab.oauth_requested.connect(_start_oauth)
 
     window.settings_tab.settings_changed.connect(lambda s: _apply_settings(s))
-    sync_ui_bridge = SyncUiBridge(window, scheduler, _refresh_feishu_lists, _refresh_sync_task_list, parent=window)
+    sync_ui_bridge = SyncUiBridge(
+        window, scheduler, _refresh_feishu_lists, _refresh_sync_task_list, parent=window
+    )
 
     def _apply_settings(settings: dict):
         interval = settings.get("interval_minutes", 15)
@@ -408,9 +434,11 @@ def main():
         startup_auto_sync = settings.get("startup_auto_sync", True)
         startup_minimized = settings.get("startup_minimized", False)
         launch_at_login = settings.get("launch_at_login", False)
+        delete_unlinked_todos = settings.get("delete_unlinked_todos", True)
         scheduler.configure(interval, sync_days)
         scheduler.update_interval(interval)
         scheduler.update_sync_days(sync_days)
+        scheduler.update_delete_unlinked_todos(delete_unlinked_todos)
         startup_sync_state["enabled"] = startup_auto_sync
         startup_window_state["minimized"] = startup_minimized
         autostart.sync(launch_at_login)
@@ -421,12 +449,22 @@ def main():
     scheduler.sync_started.connect(sync_ui_bridge.on_sync_started)
     scheduler.sync_completed.connect(sync_ui_bridge.on_sync_completed)
     scheduler.sync_error.connect(sync_ui_bridge.on_sync_error)
-    scheduler.status_changed.connect(lambda running, detail: tray.set_oauth_blocked(oauth_block_message, notify=False) if detail == "飞书授权失效" else tray.set_paused(detail == "已暂停") if running and detail == "已暂停" else tray.set_running())
+    scheduler.status_changed.connect(
+        lambda running, detail: (
+            tray.set_oauth_blocked(oauth_block_message, notify=False)
+            if detail == "飞书授权失效"
+            else tray.set_paused(detail == "已暂停")
+            if running and detail == "已暂停"
+            else tray.set_running()
+        )
+    )
 
     tray.show_window.connect(window.show)
     tray.show_window.connect(lambda: window.activateWindow())
     tray.sync_now.connect(scheduler.sync_now)
-    tray.pause_toggled.connect(lambda paused: scheduler.pause() if paused else scheduler.resume())
+    tray.pause_toggled.connect(
+        lambda paused: scheduler.pause() if paused else scheduler.resume()
+    )
 
     tray.quit_app.connect(scheduler.stop)
     tray.quit_app.connect(app.quit)
@@ -435,7 +473,12 @@ def main():
     window.log_tab.export_requested.connect(lambda: _export_logs())
 
     def _export_logs():
-        path, _ = QFileDialog.getSaveFileName(window, "导出日志", f"sync_log_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt", "文本文件 (*.txt)")
+        path, _ = QFileDialog.getSaveFileName(
+            window,
+            "导出日志",
+            f"sync_log_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt",
+            "文本文件 (*.txt)",
+        )
         if path:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(window.log_tab.log_view.toPlainText())

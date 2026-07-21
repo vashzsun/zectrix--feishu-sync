@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+from contextlib import suppress
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
@@ -73,10 +74,8 @@ class SchedulerManager(QObject):
             self.status_changed.emit(False, "已停止")
 
     def stop(self):
-        try:
+        with suppress(Exception):
             self._scheduler.shutdown(wait=False)
-        except Exception:
-            pass
         self._running = False
         self._paused = False
         self._logger.info("调度器已停止")
@@ -100,7 +99,10 @@ class SchedulerManager(QObject):
 
     def sync_now(self):
         if self._oauth_blocked:
-            message = self._oauth_block_message or "飞书授权已失效，自动同步已停止，请先重新授权"
+            message = (
+                self._oauth_block_message
+                or "飞书授权已失效，自动同步已停止，请先重新授权"
+            )
             self._logger.warning(message)
             self.sync_error.emit(message)
             return False
@@ -141,16 +143,17 @@ class SchedulerManager(QObject):
             self._logger.info(f"同步间隔已更新为 {minutes} 分钟")
             self.status_changed.emit(True, "运行中")
             return
-        try:
+        with suppress(Exception):
             self._scheduler.remove_job("sync_job")
-        except Exception:
-            pass
         self._paused = False
         self._logger.info("自动同步已关闭")
         self.status_changed.emit(False, "已停止")
 
     def update_sync_days(self, days: int):
         self._sync_days = days
+
+    def update_delete_unlinked_todos(self, enabled: bool):
+        self._engine.set_delete_unlinked_todos(enabled)
 
     def _do_sync(self):
         if not self._sync_lock.acquire(blocking=False):

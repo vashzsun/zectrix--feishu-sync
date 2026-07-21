@@ -14,6 +14,20 @@ def qapp():
     yield app
 
 
+def test_settings_tab_defaults_enable_unlinked_todo_cleanup(qapp):
+    tab = SettingsTab()
+
+    assert tab.get_settings()["delete_unlinked_todos"] is True
+
+
+def test_settings_tab_set_settings_updates_unlinked_todo_cleanup(qapp):
+    tab = SettingsTab()
+
+    tab.set_settings({"delete_unlinked_todos": False})
+
+    assert tab.get_settings()["delete_unlinked_todos"] is False
+
+
 def test_settings_tab_defaults_enable_startup_auto_sync(qapp):
     tab = SettingsTab()
 

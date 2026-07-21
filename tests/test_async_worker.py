@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import MagicMock, patch, ANY
+from unittest.mock import MagicMock, patch
 import json
 import sqlite3
 
 import pytest
 from PySide6.QtWidgets import QApplication, QMessageBox
-from PySide6.QtCore import Qt, QThread
 
 from src.main import FeishuAsyncWorker, SyncUiBridge, confirm_and_start_sync
 from src.ui.main_window import MainWindow
@@ -29,7 +28,6 @@ def test_icon_paths_use_meipass_when_present(monkeypatch):
     assert src.ui.main_window._app_icon_path() == Path("C:/bundle/src/ui/favicon.ico")
 
 
-
 def test_apply_settings_syncs_launch_at_login_state():
     scheduler = MagicMock()
     config = MagicMock()
@@ -43,9 +41,11 @@ def test_apply_settings_syncs_launch_at_login_state():
         startup_auto_sync = settings.get("startup_auto_sync", True)
         startup_minimized = settings.get("startup_minimized", False)
         launch_at_login = settings.get("launch_at_login", False)
+        delete_unlinked_todos = settings.get("delete_unlinked_todos", True)
         scheduler.configure(interval, sync_days)
         scheduler.update_interval(interval)
         scheduler.update_sync_days(sync_days)
+        scheduler.update_delete_unlinked_todos(delete_unlinked_todos)
         startup_sync_state["enabled"] = startup_auto_sync
         startup_window_state["minimized"] = startup_minimized
         autostart.sync(launch_at_login)
@@ -57,6 +57,7 @@ def test_apply_settings_syncs_launch_at_login_state():
         "startup_auto_sync": False,
         "startup_minimized": True,
         "launch_at_login": True,
+        "delete_unlinked_todos": False,
     }
 
     apply_settings(settings)
@@ -64,11 +65,13 @@ def test_apply_settings_syncs_launch_at_login_state():
     scheduler.configure.assert_called_once_with(10, 3)
     scheduler.update_interval.assert_called_once_with(10)
     scheduler.update_sync_days.assert_called_once_with(3)
+    scheduler.update_delete_unlinked_todos.assert_called_once_with(False)
     autostart.sync.assert_called_once_with(True)
-    config.set.assert_called_once_with("app_settings", json.dumps(settings, ensure_ascii=False))
+    config.set.assert_called_once_with(
+        "app_settings", json.dumps(settings, ensure_ascii=False)
+    )
     assert startup_sync_state["enabled"] is False
     assert startup_window_state["minimized"] is True
-from src.services.feishu_client import FeishuError
 
 
 @pytest.fixture
@@ -82,27 +85,31 @@ def qapp():
 def test_confirm_and_start_sync_cancels_without_sync(qapp):
     scheduler = MagicMock()
 
-    with patch("src.main.QMessageBox.question", return_value=QMessageBox.StandardButton.Cancel):
+    with patch(
+        "src.main.QMessageBox.question", return_value=QMessageBox.StandardButton.Cancel
+    ):
         confirm_and_start_sync(None, scheduler)
 
     scheduler.sync_now.assert_not_called()
 
 
-
 def test_confirm_and_start_sync_runs_sync_on_confirm(qapp):
     scheduler = MagicMock()
 
-    with patch("src.main.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+    with patch(
+        "src.main.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes
+    ):
         confirm_and_start_sync(None, scheduler)
 
     scheduler.sync_now.assert_called_once_with()
 
 
-
 def test_confirm_and_start_sync_uses_expected_message(qapp):
     scheduler = MagicMock()
 
-    with patch("src.main.QMessageBox.question", return_value=QMessageBox.StandardButton.Cancel) as mock_question:
+    with patch(
+        "src.main.QMessageBox.question", return_value=QMessageBox.StandardButton.Cancel
+    ) as mock_question:
         confirm_and_start_sync(None, scheduler)
 
     mock_question.assert_called_once_with(
@@ -126,7 +133,6 @@ def test_sync_ui_bridge_updates_status_on_window(qapp):
     refresh.assert_not_called()
 
 
-
 def test_sync_ui_bridge_sets_busy_when_sync_starts(qapp):
     window = MagicMock()
     scheduler = MagicMock()
@@ -140,12 +146,12 @@ def test_sync_ui_bridge_sets_busy_when_sync_starts(qapp):
     window.set_sync_status.assert_called_once_with(True, "同步中...")
 
 
-
 def test_sync_ui_bridge_updates_count_and_refreshes_lists(qapp):
     window = MagicMock()
     scheduler = MagicMock()
     scheduler.is_running = True
     scheduler.is_paused = False
+    scheduler.is_oauth_blocked = False
     refresh = MagicMock()
     refresh_sync_tasks = MagicMock()
     bridge = SyncUiBridge(window, scheduler, refresh, refresh_sync_tasks)
@@ -160,22 +166,28 @@ def test_sync_ui_bridge_updates_count_and_refreshes_lists(qapp):
     window.set_sync_status.assert_called_once_with(True, "运行中")
 
 
-
 def test_sync_ui_bridge_shows_error_dialog_on_sync_error(qapp):
     window = MagicMock()
     scheduler = MagicMock()
     scheduler.is_running = True
     scheduler.is_paused = False
+    scheduler.is_oauth_blocked = False
     refresh = MagicMock()
     bridge = SyncUiBridge(window, scheduler, refresh, MagicMock())
 
     with patch("src.main.QMessageBox.critical") as mock_critical:
-        bridge.on_sync_error("极趣同步过程中发生 1 个错误：\n1. 创建任务失败：Fail task - [401] API Key 无效")
+        bridge.on_sync_error(
+            "极趣同步过程中发生 1 个错误：\n1. 创建任务失败：Fail task - [401] API Key 无效"
+        )
 
     window.device_tab.set_sync_busy.assert_called_once_with(False)
     window.feishu_tab.set_sync_busy.assert_called_once_with(False)
     window.set_sync_status.assert_called_once_with(True, "运行中")
-    mock_critical.assert_called_once_with(window, "同步失败", "极趣同步过程中发生 1 个错误：\n1. 创建任务失败：Fail task - [401] API Key 无效")
+    mock_critical.assert_called_once_with(
+        window,
+        "同步失败",
+        "极趣同步过程中发生 1 个错误：\n1. 创建任务失败：Fail task - [401] API Key 无效",
+    )
 
 
 def test_sync_ui_bridge_restores_paused_status_after_sync_error(qapp):
@@ -183,6 +195,7 @@ def test_sync_ui_bridge_restores_paused_status_after_sync_error(qapp):
     scheduler = MagicMock()
     scheduler.is_running = True
     scheduler.is_paused = True
+    scheduler.is_oauth_blocked = False
     refresh = MagicMock()
     bridge = SyncUiBridge(window, scheduler, refresh, MagicMock())
 
@@ -235,7 +248,9 @@ def test_main_logs_saved_config_load_summary_for_missing_values():
             except json.JSONDecodeError:
                 logger.warning("已保存的同步设置解析失败，使用当前默认值")
         if autostart.is_supported():
-            window.settings_tab.set_settings({"launch_at_login": autostart.is_enabled()})
+            window.settings_tab.set_settings(
+                {"launch_at_login": autostart.is_enabled()}
+            )
 
     load_saved_config()
 
@@ -249,8 +264,14 @@ def test_main_logs_existing_secret_rows_when_saved_config_missing(tmp_path):
     db_path = Path(tmp_path) / "data.db"
     conn = sqlite3.connect(db_path)
     conn.execute("CREATE TABLE secrets(key TEXT PRIMARY KEY, encrypted_value TEXT)")
-    conn.execute("INSERT INTO secrets(key, encrypted_value) VALUES(?, ?)", ("zectrix_api_key", "enc1"))
-    conn.execute("INSERT INTO secrets(key, encrypted_value) VALUES(?, ?)", ("feishu_app_id", "enc2"))
+    conn.execute(
+        "INSERT INTO secrets(key, encrypted_value) VALUES(?, ?)",
+        ("zectrix_api_key", "enc1"),
+    )
+    conn.execute(
+        "INSERT INTO secrets(key, encrypted_value) VALUES(?, ?)",
+        ("feishu_app_id", "enc2"),
+    )
     conn.commit()
     conn.close()
 
@@ -339,8 +360,14 @@ def test_main_logs_refresh_lists_query_key_and_counts():
     def refresh_feishu_lists():
         key = config.get("zectrix_api_key") or "default"
         logger.info(f"刷新飞书列表使用的 zectrix_api_key: {key}")
-        events = [it for it in store.get_items_for_sync(key) if it["source_type"] == "calendar_event"]
-        tasks = [it for it in store.get_items_for_sync(key) if it["source_type"] == "task"]
+        events = [
+            it
+            for it in store.get_items_for_sync(key)
+            if it["source_type"] == "calendar_event"
+        ]
+        tasks = [
+            it for it in store.get_items_for_sync(key) if it["source_type"] == "task"
+        ]
         logger.info(f"刷新飞书列表结果: events={len(events)}, tasks={len(tasks)}")
 
     refresh_feishu_lists()
@@ -396,7 +423,9 @@ class TestFeishuAsyncWorker:
         worker = FeishuAsyncWorker()
 
         results = []
-        worker.connection_result.connect(lambda ok, code, msg: results.append((ok, code, msg)))
+        worker.connection_result.connect(
+            lambda ok, code, msg: results.append((ok, code, msg))
+        )
 
         mock_feishu = MagicMock()
         mock_feishu.check_connection.return_value = (True, 0, "成功")
@@ -410,7 +439,9 @@ class TestFeishuAsyncWorker:
         worker = FeishuAsyncWorker()
 
         results = []
-        worker.connection_result.connect(lambda ok, code, msg: results.append((ok, code, msg)))
+        worker.connection_result.connect(
+            lambda ok, code, msg: results.append((ok, code, msg))
+        )
 
         mock_feishu = MagicMock()
         mock_feishu.check_connection.return_value = (False, 99991672, "权限不足")

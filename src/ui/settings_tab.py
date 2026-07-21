@@ -1,7 +1,15 @@
 from __future__ import annotations
 
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QPushButton, QCheckBox
 from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 
 class SettingsTab(QWidget):
@@ -51,6 +59,17 @@ class SettingsTab(QWidget):
         days_row.addWidget(self.days_combo)
         days_row.addStretch()
         layout.addLayout(days_row)
+
+        cleanup_row = QHBoxLayout()
+        cleanup_row.setSpacing(8)
+        cleanup_label = QLabel("删除未关联极趣待办")
+        cleanup_label.setObjectName("fieldLabel")
+        self.delete_unlinked_todos_checkbox = QCheckBox()
+        self.delete_unlinked_todos_checkbox.setChecked(True)
+        cleanup_row.addWidget(cleanup_label)
+        cleanup_row.addWidget(self.delete_unlinked_todos_checkbox)
+        cleanup_row.addStretch()
+        layout.addLayout(cleanup_row)
 
         startup_row = QHBoxLayout()
         startup_row.setSpacing(8)
@@ -102,6 +121,7 @@ class SettingsTab(QWidget):
     def _reset_defaults(self):
         self.interval_combo.setCurrentIndex(1)
         self.days_combo.setCurrentIndex(1)
+        self.delete_unlinked_todos_checkbox.setChecked(True)
         self.startup_auto_sync_checkbox.setChecked(True)
         self.startup_minimized_checkbox.setChecked(False)
         self.launch_at_login_checkbox.setChecked(False)
@@ -113,6 +133,7 @@ class SettingsTab(QWidget):
         return {
             "interval_minutes": self.interval_combo.currentData(),
             "sync_days": self.days_combo.currentData(),
+            "delete_unlinked_todos": self.delete_unlinked_todos_checkbox.isChecked(),
             "startup_auto_sync": self.startup_auto_sync_checkbox.isChecked(),
             "startup_minimized": self.startup_minimized_checkbox.isChecked(),
             "launch_at_login": self.launch_at_login_checkbox.isChecked(),
@@ -127,6 +148,10 @@ class SettingsTab(QWidget):
             idx = self.days_combo.findData(settings["sync_days"])
             if idx >= 0:
                 self.days_combo.setCurrentIndex(idx)
+        if "delete_unlinked_todos" in settings:
+            self.delete_unlinked_todos_checkbox.setChecked(
+                settings["delete_unlinked_todos"]
+            )
         if "startup_auto_sync" in settings:
             self.startup_auto_sync_checkbox.setChecked(settings["startup_auto_sync"])
         if "startup_minimized" in settings:
