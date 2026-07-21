@@ -424,6 +424,17 @@ class SyncEngine:
                 result["deleted"] += 1
                 self._logger.info(f"Deleted dangling Zectrix calendar todo {todo_id}")
             except ZectrixError as e:
+                if e.code == 500 and "待办不存在" in e.message:
+                    mapping_store.delete_mapping(
+                        mapping["feishu_ref_type"],
+                        mapping["feishu_ref_id"],
+                        mapping["device_id"],
+                    )
+                    result["deleted"] += 1
+                    self._logger.info(
+                        f"Cleared dangling Zectrix calendar mapping for missing todo {todo_id}"
+                    )
+                    continue
                 self._logger.error(
                     f"Delete dangling Zectrix todo {todo_id} failed: [{e.code}] {e.message}"
                 )

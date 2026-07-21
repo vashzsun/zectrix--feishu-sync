@@ -555,6 +555,29 @@ class TestSyncEngine:
         mock_delete.assert_called_once_with(99)
         assert mapping_store.list_mappings_for_item("calendar_event", "ev_legacy") == []
 
+    def test_push_to_zectrix_clears_dangling_mapping_when_todo_is_missing(self):
+        from src.models.sync_mapping import SyncMappingStore
+
+        mapping_store = SyncMappingStore()
+        mapping_store.upsert_mapping(
+            "calendar_event", "ev_missing", "AA:BB:CC", 68893, "hash1"
+        )
+        engine = SyncEngine()
+        engine.set_delete_unlinked_todos(False)
+        with patch.object(
+            engine._zectrix, "list_devices", return_value=[{"deviceId": "AA:BB:CC"}]
+        ):
+            with patch.object(
+                engine._zectrix,
+                "delete_todo",
+                side_effect=ZectrixError(500, "待办不存在"),
+            ) as mock_delete:
+                result = engine._push_to_zectrix()
+
+        assert result["deleted"] == 1
+        mock_delete.assert_called_once_with(68893)
+        assert mapping_store.list_mappings_for_item("calendar_event", "ev_missing") == []
+
     def test_push_to_zectrix_deletes_unlinked_todos_by_default(self):
         from src.models.feishu_items import FeishuItemStore
         from src.models.sync_mapping import SyncMappingStore
