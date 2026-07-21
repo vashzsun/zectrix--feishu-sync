@@ -44,8 +44,9 @@ class TestSyncEngine:
         future_end = (datetime.now() + timedelta(hours=2)).strftime("%Y-%m-%d %H:%M")
 
         engine = SyncEngine()
+        task_due = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
         with patch.object(engine._feishu, "list_all_incomplete_tasks") as mock_tasks:
-            mock_tasks.return_value = [{"task_id": "t_001", "summary": "Write code", "description": "", "due_date": "2026-05-14", "completed": False, "completed_at": None, "tasklist_id": "tl_1", "tasklist_name": "My Tasks"}]
+            mock_tasks.return_value = [{"task_id": "t_001", "summary": "Write code", "description": "", "due_date": task_due, "completed": False, "completed_at": None, "tasklist_id": "tl_1", "tasklist_name": "My Tasks"}]
             with patch.object(engine._feishu, "list_all_calendar_events") as mock_events:
                 mock_events.return_value = [{"event_id": "ev_001", "summary": "Meeting", "description": "", "start_time": future_start, "end_time": future_end, "location": "Room 3", "status": "confirmed", "calendar_id": "cal_1", "calendar_summary": "Work"}]
                 engine._fetch_from_feishu()
@@ -89,7 +90,7 @@ class TestSyncEngine:
                 "task_id": "t_real_001",
                 "summary": "Write code",
                 "description": "",
-                "due_date": "2026-05-14",
+                "due_date": (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d"),
                 "completed": False,
                 "completed_at": None,
                 "tasklist_id": "tl_1",
@@ -183,9 +184,9 @@ class TestSyncEngine:
 
         from src.models.sync_mapping import SyncMappingStore
 
-        task_due = "2026-05-20"
-        event_start = "2026-05-20 09:30"
-        event_end = "2026-05-20 10:30"
+        task_due = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+        event_start = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d 09:30")
+        event_end = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d 10:30")
         engine = SyncEngine()
         with patch.object(engine._feishu, "list_all_incomplete_tasks") as mock_tasks:
             mock_tasks.return_value = [{"task_id": "t_reset", "summary": "Reset task", "description": "task desc", "due_date": task_due, "completed": False, "completed_at": None, "tasklist_id": "tl_1", "tasklist_name": "My Tasks"}]
@@ -195,8 +196,8 @@ class TestSyncEngine:
                     mock_devices.return_value = [{"deviceId": "AA:BB:CC"}]
                     with patch.object(engine._zectrix, "list_todos") as mock_todos:
                         mock_todos.return_value = [
-                            {"id": 501, "title": "Reset task", "dueDate": "2026-05-20", "dueTime": "08:00"},
-                            {"id": 601, "title": "Reset event", "dueDate": "2026-05-20", "dueTime": "09:30"},
+                            {"id": 501, "title": "Reset task", "dueDate": task_due, "dueTime": "08:00"},
+                            {"id": 601, "title": "Reset event", "dueDate": task_due, "dueTime": "09:30"},
                         ]
                         with patch.object(engine._zectrix, "create_todo") as mock_create:
                             with patch.object(engine._zectrix, "update_todo") as mock_update:
@@ -205,8 +206,8 @@ class TestSyncEngine:
         mock_create.assert_not_called()
         mock_delete.assert_not_called()
         assert mock_update.call_count == 2
-        assert call(501, title="Reset task", description="task desc", dueDate="2026-05-20", dueTime="08:00") in mock_update.call_args_list
-        assert call(601, title="Reset event", description="event desc", dueDate="2026-05-20", dueTime="09:30") in mock_update.call_args_list
+        assert call(501, title="Reset task", description="task desc", dueDate=task_due, dueTime="08:00") in mock_update.call_args_list
+        assert call(601, title="Reset event", description="event desc", dueDate=task_due, dueTime="09:30") in mock_update.call_args_list
         mapping_store = SyncMappingStore()
         assert mapping_store.get_mapping("task", "t_reset", "AA:BB:CC")["zectrix_todo_id"] == 501
         assert mapping_store.get_mapping("calendar_event", "ev_reset", "AA:BB:CC")["zectrix_todo_id"] == 601
