@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import hashlib
-import json
 from datetime import datetime, timedelta
-from unittest.mock import patch, MagicMock, call
+from unittest.mock import patch, call
 
 import pytest
 
@@ -123,6 +121,31 @@ class TestSyncEngine:
                 engine._fetch_from_feishu()
         result = store.get_by_feishu_id("t_orphan", "task", "default")
         assert result["sync_status"] == "completed_pending_cleanup"
+
+    def test_fetch_from_feishu_marks_overdue_tasks_pending_cleanup(self):
+        from src.models.feishu_items import FeishuItemStore
+
+        store = FeishuItemStore()
+        due_date = (datetime.now() - timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M")
+        store.upsert({
+            "feishu_id": "t_overdue", "source_type": "task",
+            "source_list_id": "tl_1", "feishu_app_id": "default",
+            "summary": "Overdue task", "content_hash": "hash",
+            "due_date": due_date, "description": "", "start_time": "",
+            "end_time": "", "location": "", "completed": 0,
+            "completed_at": "", "zectrix_api_key": "default",
+        })
+        engine = SyncEngine()
+        with patch.object(engine._feishu, "list_all_incomplete_tasks", return_value=[{
+            "task_id": "t_overdue", "summary": "Overdue task", "description": "",
+            "due_date": due_date, "completed": False, "completed_at": None,
+            "tasklist_id": "tl_1", "tasklist_name": "My Tasks",
+        }]):
+            with patch.object(engine._feishu, "list_all_calendar_events", return_value=[]):
+                engine._fetch_from_feishu()
+
+        task = store.get_by_feishu_id("t_overdue", "task", "default")
+        assert task["sync_status"] == "completed_pending_cleanup"
 
     def test_fetch_from_feishu_passes_sync_days_to_calendar_fetch(self):
         engine = SyncEngine()
@@ -330,6 +353,32 @@ class TestSyncEngine:
                         engine._push_to_zectrix()
         mock_update.assert_called_once_with(55, title="Changed v2", description="", dueDate="", dueTime="")
         mock_create.assert_not_called()
+
+    def test_push_to_zectrix_deletes_orphaned_task_found_without_mapping(self):
+        from src.models.feishu_items import FeishuItemStore
+
+        store = FeishuItemStore()
+        store.upsert({
+            "feishu_id": "t_legacy", "source_type": "task",
+            "source_list_id": "tl_1", "feishu_app_id": "default",
+            "summary": "Legacy completed task", "content_hash": "hash",
+            "due_date": "2026-05-20", "description": "", "start_time": "",
+            "end_time": "", "location": "", "completed": 0,
+            "completed_at": "", "zectrix_api_key": "default",
+        })
+        store.mark_orphaned(["__none__"], "task", "default")
+        engine = SyncEngine()
+        with patch.object(engine._zectrix, "list_devices", return_value=[{"deviceId": "AA:BB:CC"}]):
+            with patch.object(engine._zectrix, "list_todos", return_value=[{
+                "id": 77, "title": "Legacy completed task",
+                "dueDate": "2026-05-20", "dueTime": "08:00",
+            }]):
+                with patch.object(engine._zectrix, "delete_todo") as mock_delete:
+                    result = engine._push_to_zectrix()
+
+        assert result["deleted"] == 1
+        mock_delete.assert_called_once_with(77)
+        assert store.get_by_feishu_id("t_legacy", "task", "default") is None
 
     def test_push_to_zectrix_deletes_orphaned_device_mappings(self):
         from src.models.feishu_items import FeishuItemStore
