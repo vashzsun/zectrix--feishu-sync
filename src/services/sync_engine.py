@@ -2,9 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timedelta
+from datetime import datetime
 
-from src.models.database import get_connection
 from src.services.feishu_client import FeishuClient, FeishuError
 from src.services.zectrix_client import ZectrixClient, ZectrixError
 from src.utils.logger import get_logger
@@ -39,6 +38,10 @@ class SyncEngine:
             return datetime.fromisoformat(value)
         except ValueError:
             return None
+
+    def _is_overdue_task(self, task: dict) -> bool:
+        due_at = self._parse_schedule_datetime(task.get("due_date", ""))
+        return due_at is not None and due_at < datetime.now()
 
     def _todo_due_fields(self, item: dict) -> tuple[str, str]:
         if item["source_type"] == "calendar_event":
@@ -117,6 +120,8 @@ class SyncEngine:
         try:
             tasks = self._feishu.list_all_incomplete_tasks()
             for t in tasks:
+                if self._is_overdue_task(t):
+                    continue
                 content = json.dumps(t, sort_keys=True)
                 content_hash = hashlib.sha256(content.encode()).hexdigest()
                 active_task_ids.append(t["task_id"])
@@ -200,7 +205,7 @@ class SyncEngine:
             devices = self._zectrix.list_devices()
         except ZectrixError as e:
             self._logger.exception("Phase 2: Failed to list devices")
-            raise ZectrixError(e.code, f"获取设备列表失败：[{e.code}] {e.message}")
+            raise ZectrixError(e.code, f"获取设备列表失败：[{e.code}] {e.message}") from e
 
         device_count = len(devices)
         items_to_push = store.get_items_for_push(api_key)
@@ -269,8 +274,18 @@ class SyncEngine:
 
         for item in orphaned:
             mappings = mapping_store.list_mappings_for_item(item["source_type"], item["feishu_id"])
-            if not mappings and device_count == 1 and item.get("zectrix_todo_id") is not None:
-                mappings = [{"device_id": devices[0].get("deviceId", ""), "zectrix_todo_id": item["zectrix_todo_id"]}]
+            if not mappings and device_count == 1:
+                device_id = devices[0].get("deviceId", "")
+                zectrix_id = item.get("zectrix_todo_id")
+                if zectrix_id is None:
+                    try:
+                        zectrix_id = self._find_existing_todo_on_device(device_id, item)
+                    except ZectrixError as e:
+                        self._logger.error(f"List Zectrix todos failed on {device_id}: [{e.code}] {e.message}")
+                        zectrix_errors.append(f"查询设备待办失败：{item['summary']} - [{e.code}] {e.message}")
+                        continue
+                if zectrix_id is not None:
+                    mappings = [{"device_id": device_id, "zectrix_todo_id": zectrix_id}]
             for mapping in mappings:
                 try:
                     self._zectrix.delete_todo(mapping["zectrix_todo_id"])
