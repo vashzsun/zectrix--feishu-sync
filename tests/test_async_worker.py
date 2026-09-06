@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import threading
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 import json
 import sqlite3
 
 import pytest
+from PySide6.QtCore import QObject, QThread, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from src.main import FeishuAsyncWorker, SyncUiBridge, confirm_and_start_sync
@@ -358,8 +361,11 @@ def test_main_logs_refresh_lists_query_key_and_counts():
     ]
 
     def refresh_feishu_lists():
-        key = config.get("zectrix_api_key") or "default"
-        logger.info(f"刷新飞书列表使用的 zectrix_api_key: {key}")
+        configured_key = config.get("zectrix_api_key")
+        key = configured_key or "default"
+        logger.info(
+            f"刷新飞书列表使用的 zectrix_api_key: {'存在' if configured_key else '缺失'}"
+        )
         events = [
             it
             for it in store.get_items_for_sync(key)
@@ -372,8 +378,19 @@ def test_main_logs_refresh_lists_query_key_and_counts():
 
     refresh_feishu_lists()
 
-    logger.info.assert_any_call("刷新飞书列表使用的 zectrix_api_key: default")
+    logger.info.assert_any_call("刷新飞书列表使用的 zectrix_api_key: 缺失")
     logger.info.assert_any_call("刷新飞书列表结果: events=1, tasks=1")
+
+
+def test_secret_logging_does_not_interpolate_zectrix_api_key():
+    root = Path(__file__).resolve().parent.parent
+    main_source = (root / "src/main.py").read_text(encoding="utf-8")
+    sync_source = (root / "src/services/sync_engine.py").read_text(encoding="utf-8")
+
+    assert "刷新飞书列表使用的 zectrix_api_key: {key}" not in main_source
+    assert "刷新同步任务列表使用的 zectrix_api_key: {key}" not in main_source
+    assert "Phase 1 读取 zectrix_api_key: {api_key}" not in sync_source
+    assert "Phase 2 读取 zectrix_api_key: {api_key}" not in sync_source
 
 
 def test_device_tab_logs_saved_api_key_readback():
@@ -464,3 +481,146 @@ class TestFeishuAsyncWorker:
 
         assert len(errors) == 1
         assert "network down" in errors[0]
+
+
+def _wait_for_callback(qapp, callback_threads, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while not callback_threads and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert callback_threads
+
+
+def test_feishu_async_worker_result_is_delivered_on_gui_thread(qapp):
+    bridge_type = getattr(src.main, "MainThreadEventBridge", None)
+    assert bridge_type is not None
+
+    main_thread_id = threading.get_ident()
+    callback_threads = []
+    mock_feishu = MagicMock()
+    mock_feishu.check_connection.return_value = (True, 0, "ok")
+    bridge = bridge_type(
+        lambda *_args: callback_threads.append(threading.get_ident()),
+        lambda *_args: None,
+        lambda *_args: None,
+    )
+    worker = FeishuAsyncWorker()
+    cache_worker = src.main.FeishuCacheWorker(MagicMock())
+    thread = QThread()
+    worker.moveToThread(thread)
+    bridge.connect_workers(worker, cache_worker)
+    thread.start()
+
+    try:
+        with patch("src.main.FeishuClient.instance", return_value=mock_feishu):
+            worker.start_connect.emit()
+            _wait_for_callback(qapp, callback_threads)
+    finally:
+        thread.quit()
+        assert thread.wait(1000)
+
+    assert callback_threads == [main_thread_id]
+
+
+def test_feishu_cache_worker_result_is_delivered_on_gui_thread(qapp):
+    bridge_type = getattr(src.main, "MainThreadEventBridge", None)
+    assert bridge_type is not None
+
+    main_thread_id = threading.get_ident()
+    callback_threads = []
+    bridge = bridge_type(
+        lambda *_args: None,
+        lambda *_args: None,
+        lambda *_args: callback_threads.append(threading.get_ident()),
+    )
+    scheduler = MagicMock()
+    worker = src.main.FeishuCacheWorker(scheduler)
+    connection_worker = FeishuAsyncWorker()
+    thread = QThread()
+    worker.moveToThread(thread)
+    bridge.connect_workers(connection_worker, worker)
+    thread.start()
+
+    try:
+        worker.start_refresh.emit(1)
+        _wait_for_callback(qapp, callback_threads)
+    finally:
+        thread.quit()
+        assert thread.wait(1000)
+
+    assert callback_threads == [main_thread_id]
+
+
+def test_log_emitter_message_is_delivered_on_gui_thread(qapp):
+    bridge_type = getattr(src.main, "MainThreadEventBridge", None)
+    assert bridge_type is not None
+
+    main_thread_id = threading.get_ident()
+    callback_threads = []
+    bridge = bridge_type(
+        lambda *_args: None,
+        lambda *_args: None,
+        lambda *_args: None,
+    )
+    connect_log_emitter = getattr(bridge, "connect_log_emitter", None)
+    assert callable(connect_log_emitter)
+    emitter = src.log_handler.LogEmitter()
+    connect_log_emitter(
+        emitter,
+        lambda _message: callback_threads.append(threading.get_ident()),
+    )
+
+    emitter_thread = threading.Thread(target=emitter.emit, args=("message",))
+    emitter_thread.start()
+    emitter_thread.join()
+    _wait_for_callback(qapp, callback_threads)
+
+    assert callback_threads == [main_thread_id]
+
+
+class _StatusSource(QObject):
+    status_changed = Signal(bool, str)
+
+
+def test_scheduler_status_callback_is_delivered_on_gui_thread(qapp):
+    bridge_type = getattr(src.main, "MainThreadEventBridge", None)
+    assert bridge_type is not None
+
+    main_thread_id = threading.get_ident()
+    callback_threads = []
+    bridge = bridge_type(
+        lambda *_args: None,
+        lambda *_args: None,
+        lambda *_args: None,
+    )
+    connect_scheduler = getattr(bridge, "connect_scheduler", None)
+    assert callable(connect_scheduler)
+    source = _StatusSource()
+    connect_scheduler(
+        source,
+        lambda *_args: callback_threads.append(threading.get_ident()),
+    )
+
+    emitter_thread = threading.Thread(
+        target=source.status_changed.emit,
+        args=(True, "运行中"),
+    )
+    emitter_thread.start()
+    emitter_thread.join()
+    _wait_for_callback(qapp, callback_threads)
+
+    assert callback_threads == [main_thread_id]
+
+
+@pytest.mark.parametrize(
+    ("ok", "code", "expected"),
+    [
+        (True, 0, True),
+        (False, -2, False),
+        (False, -1, True),
+    ],
+)
+def test_should_clear_oauth_block_after_cache_refresh(ok, code, expected):
+    policy = getattr(src.main, "should_clear_oauth_block_after_cache_refresh", None)
+    assert callable(policy)
+    assert policy(ok, code) is expected

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -8,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 OUTPUTS = [ROOT / "build", ROOT / "极趣同步.spec"]
 DIST_EXE = ROOT / "dist" / "极趣同步.exe"
+SYSTEM_ICU = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "icuuc.dll"
 COMMAND = [
     "pyinstaller",
     "--onefile",
@@ -16,6 +18,10 @@ COMMAND = [
     "极趣同步",
     "--icon",
     "src/ui/favicon.ico",
+    "--runtime-hook",
+    "src/pyinstaller_runtime_hook.py",
+    "--add-binary",
+    f"{SYSTEM_ICU};PySide6",
     "--add-data",
     "src/ui/favicon.ico;src/ui",
     "src/main.py",
@@ -34,5 +40,7 @@ def clean():
 
 
 if __name__ == "__main__":
+    if not SYSTEM_ICU.is_file():
+        raise SystemExit(f"Required Windows ICU DLL not found: {SYSTEM_ICU}")
     clean()
     raise SystemExit(subprocess.run(COMMAND, cwd=ROOT).returncode)

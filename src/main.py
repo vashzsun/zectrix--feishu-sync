@@ -6,7 +6,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QLockFile, QObject, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QLockFile, QObject, QThread, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
@@ -63,6 +63,76 @@ class FeishuCacheWorker(QObject):
             self.refresh_result.emit(False, e.code, e.message)
         except Exception as e:
             self.refresh_result.emit(False, -1, str(e))
+
+
+def should_clear_oauth_block_after_cache_refresh(ok: bool, code: int) -> bool:
+    return ok or code != -2
+
+
+class MainThreadEventBridge(QObject):
+    def __init__(
+        self,
+        on_connection_result,
+        on_connection_error,
+        on_cache_refresh_result,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self._on_connection_result = on_connection_result
+        self._on_connection_error = on_connection_error
+        self._on_cache_refresh_result = on_cache_refresh_result
+        self._on_log_message = None
+        self._on_scheduler_status_changed = None
+
+    @Slot(bool, int, str)
+    def on_connection_result(self, ok, code, msg):
+        self._on_connection_result(ok, code, msg)
+
+    @Slot(str)
+    def on_connection_error(self, error_msg):
+        self._on_connection_error(error_msg)
+
+    @Slot(bool, int, str)
+    def on_cache_refresh_result(self, ok, code, msg):
+        self._on_cache_refresh_result(ok, code, msg)
+
+    @Slot(str)
+    def on_log_message(self, message):
+        if self._on_log_message is not None:
+            self._on_log_message(message)
+
+    @Slot(bool, str)
+    def on_scheduler_status_changed(self, running, detail):
+        if self._on_scheduler_status_changed is not None:
+            self._on_scheduler_status_changed(running, detail)
+
+    def connect_workers(self, worker, cache_worker):
+        worker.connection_result.connect(
+            self.on_connection_result,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        worker.error_occurred.connect(
+            self.on_connection_error,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        cache_worker.refresh_result.connect(
+            self.on_cache_refresh_result,
+            Qt.ConnectionType.QueuedConnection,
+        )
+
+    def connect_log_emitter(self, log_emitter, on_log_message):
+        self._on_log_message = on_log_message
+        log_emitter.message_received.connect(
+            self.on_log_message,
+            Qt.ConnectionType.QueuedConnection,
+        )
+
+    def connect_scheduler(self, scheduler, on_status_changed):
+        self._on_scheduler_status_changed = on_status_changed
+        scheduler.status_changed.connect(
+            self.on_scheduler_status_changed,
+            Qt.ConnectionType.QueuedConnection,
+        )
 
 
 class SyncUiBridge(QObject):
@@ -205,7 +275,6 @@ def main():
     tray = TrayManager()
     tray.show()
 
-    log_emitter.message_received.connect(window.log_tab.append_log)
     window.log_tab.filter_all.clicked.connect(lambda: window.log_tab.set_filter("all"))
     window.log_tab.filter_calendar.clicked.connect(
         lambda: window.log_tab.set_filter("calendar")
@@ -291,8 +360,11 @@ def main():
             from src.models.feishu_items import FeishuItemStore
 
             store = FeishuItemStore()
-            key = config.get("zectrix_api_key") or "default"
-            logger.info(f"刷新飞书列表使用的 zectrix_api_key: {key}")
+            configured_key = config.get("zectrix_api_key")
+            key = configured_key or "default"
+            logger.info(
+                f"刷新飞书列表使用的 zectrix_api_key: {'存在' if configured_key else '缺失'}"
+            )
             items = store.get_items_for_sync(key)
             events = [it for it in items if it["source_type"] == "calendar_event"]
             tasks = [it for it in items if it["source_type"] == "task"]
@@ -313,8 +385,11 @@ def main():
             from src.models.feishu_items import FeishuItemStore
 
             store = FeishuItemStore()
-            key = config.get("zectrix_api_key") or "default"
-            logger.info(f"刷新同步任务列表使用的 zectrix_api_key: {key}")
+            configured_key = config.get("zectrix_api_key")
+            key = configured_key or "default"
+            logger.info(
+                f"刷新同步任务列表使用的 zectrix_api_key: {'存在' if configured_key else '缺失'}"
+            )
             rows = store.list_active_items_for_ui(key)
             window.device_tab.update_task_table(rows)
             logger.info(f"刷新同步任务列表结果: rows={len(rows)}")
@@ -357,8 +432,9 @@ def main():
 
     def _on_cache_refresh_result(ok: bool, code: int, msg: str):
         window.feishu_tab.set_oauth_busy(False)
-        if ok:
+        if should_clear_oauth_block_after_cache_refresh(ok, code):
             _clear_oauth_block()
+        if ok:
             window.feishu_tab.set_oauth_authenticated()
             window.feishu_tab.hide_auth_banner()
             _refresh_feishu_lists()
@@ -378,9 +454,23 @@ def main():
         window.feishu_tab.set_oauth_authenticated()
         logger.warning(f"飞书缓存刷新失败: [{code}] {msg}")
 
-    worker.connection_result.connect(_on_connect_result)
-    worker.error_occurred.connect(_on_connect_error)
-    cache_worker.refresh_result.connect(_on_cache_refresh_result)
+    def _on_scheduler_status_changed(running: bool, detail: str):
+        if detail == "飞书授权失效":
+            tray.set_oauth_blocked(oauth_block_message, notify=False)
+        elif running and detail == "已暂停":
+            tray.set_paused(True)
+        else:
+            tray.set_running()
+
+    ui_event_bridge = MainThreadEventBridge(
+        _on_connect_result,
+        _on_connect_error,
+        _on_cache_refresh_result,
+        parent=window,
+    )
+    ui_event_bridge.connect_workers(worker, cache_worker)
+    ui_event_bridge.connect_log_emitter(log_emitter, window.log_tab.append_log)
+    ui_event_bridge.connect_scheduler(scheduler, _on_scheduler_status_changed)
 
     def _do_async_connect():
         window.feishu_tab.set_connection_busy(True)
@@ -449,15 +539,6 @@ def main():
     scheduler.sync_started.connect(sync_ui_bridge.on_sync_started)
     scheduler.sync_completed.connect(sync_ui_bridge.on_sync_completed)
     scheduler.sync_error.connect(sync_ui_bridge.on_sync_error)
-    scheduler.status_changed.connect(
-        lambda running, detail: (
-            tray.set_oauth_blocked(oauth_block_message, notify=False)
-            if detail == "飞书授权失效"
-            else tray.set_paused(detail == "已暂停")
-            if running and detail == "已暂停"
-            else tray.set_running()
-        )
-    )
 
     tray.show_window.connect(window.show)
     tray.show_window.connect(lambda: window.activateWindow())

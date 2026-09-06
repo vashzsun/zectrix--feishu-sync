@@ -120,8 +120,11 @@ class SyncEngine:
         store = FeishuItemStore()
         config = SecureConfig.instance()
         app_id = config.get("feishu_app_id") or "default"
-        api_key = config.get("zectrix_api_key") or "default"
-        self._logger.info(f"Phase 1 读取 zectrix_api_key: {api_key}")
+        configured_api_key = config.get("zectrix_api_key")
+        api_key = configured_api_key or "default"
+        self._logger.info(
+            f"Phase 1 读取 zectrix_api_key: {'存在' if configured_api_key else '缺失'}"
+        )
 
         # Fetch tasks
         active_task_ids = []
@@ -215,8 +218,11 @@ class SyncEngine:
         store = FeishuItemStore()
         mapping_store = SyncMappingStore()
         config = SecureConfig.instance()
-        api_key = config.get("zectrix_api_key") or "default"
-        self._logger.info(f"Phase 2 读取 zectrix_api_key: {api_key}")
+        configured_api_key = config.get("zectrix_api_key")
+        api_key = configured_api_key or "default"
+        self._logger.info(
+            f"Phase 2 读取 zectrix_api_key: {'存在' if configured_api_key else '缺失'}"
+        )
 
         result = {"created": 0, "updated": 0, "deleted": 0}
         zectrix_errors: list[str] = []

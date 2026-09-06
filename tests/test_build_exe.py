@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 from pathlib import Path
+import runpy
+import sys
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -38,6 +41,43 @@ def test_build_exe_script_contains_expected_pyinstaller_command():
     assert '"--add-data"' in content
     assert '"src/ui/favicon.ico;src/ui"' in content
     assert '"src/main.py"' in content
+
+
+def test_build_exe_registers_runtime_hook_for_frozen_qt_dll_search(tmp_path):
+    module = _load_build_module(tmp_path)
+
+    assert "--runtime-hook" in module.COMMAND
+    hook_index = module.COMMAND.index("--runtime-hook")
+    assert module.COMMAND[hook_index + 1] == "src/pyinstaller_runtime_hook.py"
+    assert (ROOT / "src/pyinstaller_runtime_hook.py").exists()
+
+
+def test_build_exe_bundles_system_icu_next_to_qt_core(tmp_path):
+    module = _load_build_module(tmp_path)
+
+    binary_index = module.COMMAND.index("--add-binary")
+    binary_spec = module.COMMAND[binary_index + 1]
+
+    assert binary_spec == f"{module.SYSTEM_ICU};PySide6"
+
+
+def test_runtime_hook_registers_frozen_qt_dll_directories(tmp_path, monkeypatch):
+    for relative in ("PySide6", "shiboken6"):
+        (tmp_path / relative).mkdir()
+
+    registered = []
+
+    def fake_add_dll_directory(path):
+        registered.append(path)
+        return path
+
+    monkeypatch.setattr(os, "add_dll_directory", fake_add_dll_directory)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+
+    runpy.run_path(str(ROOT / "src/pyinstaller_runtime_hook.py"))
+
+    assert registered == [str(tmp_path), str(tmp_path / "PySide6"), str(tmp_path / "shiboken6")]
 
 
 def test_clean_removes_old_build_outputs(tmp_path):
